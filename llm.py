@@ -54,10 +54,13 @@ TOOLS = [
         "function": {
             "name": "tmdb_search",
             "description": (
-                "Search the TMDB movie database for real movies. Returns up to "
-                "8 matches with title, year, genres, a plot snippet, and "
-                "TMDB's community vote_average. Use varied queries and refine "
-                "them based on what the results actually contain."
+                "Search the TMDB movie database for real movies. TMDB "
+                "matches movie TITLES — not plot descriptions, moods, or "
+                "'movies like X'. Returns up to 8 matches with title, "
+                "year, genres, a plot snippet, and TMDB's community "
+                "vote_average. Query with short title-like phrases "
+                "(1-4 words); long descriptive sentences return zero "
+                "results."
             ),
             "parameters": {
                 "type": "object",
@@ -65,8 +68,10 @@ TOOLS = [
                     "query": {
                         "type": "string",
                         "description": (
-                            "Search query, e.g. 'mind-bending sci-fi like "
-                            "Interstellar'"
+                            "Short title-like query — a title fragment or "
+                            "keywords that appear in titles, e.g. 'time "
+                            "travel', 'space heist', \"ocean's eleven\". "
+                            "Never a full sentence or a plot description."
                         ),
                     },
                 },
@@ -184,6 +189,19 @@ def _tmdb_search_sync(query: str, candidates: dict) -> tuple[str, list[dict], st
         movies = tmdb.search_movies(safe, limit=8)
     except (tmdb.TmdbError, tmdb.NotConfigured) as exc:
         return json.dumps({"error": str(exc)}), [], str(exc)
+    if not movies:
+        # A bare [] reads as "this movie doesn't exist" — say why and how
+        # to retry so the model self-corrects within the run instead of
+        # burning rounds on descriptive queries.
+        return json.dumps({
+            "results": [],
+            "note": (
+                "No matches. TMDB search matches movie TITLES, not plot "
+                "descriptions — retry with a shorter title-like query: "
+                "keywords that appear in titles (e.g. 'time travel'), a "
+                "title fragment, or the exact title of a movie you know."
+            ),
+        }), [], None
     compact = []
     for m in movies:
         candidates.setdefault(norm_title(m["title"] or ""), m)
@@ -204,11 +222,17 @@ _SYSTEM_TEMPLATE = (
     "{library}\n\n"
     "Task: suggest {count} movies the user has NOT seen that fit their "
     "tastes.\n"
-    "Use the tmdb_search tool to explore the real catalog — try several "
-    "angles (movies similar to their favorites, a twist on genres they "
-    "liked, acclaimed films from eras or directors they enjoy, something "
-    "new but related). Refine your queries based on what results actually "
-    "contain. Never suggest a movie already in the library, and only "
+    "Use the tmdb_search tool to explore the real catalog. tmdb_search "
+    "matches movie TITLES only — never send plot descriptions, moods, or "
+    "'movies like X' sentences; they return zero results. Query with "
+    "short title-like phrases: keywords that appear in titles ('time "
+    "travel', 'space heist', 'whodunit'), or exact titles of real movies "
+    "you believe fit (searching a title you know confirms it exists and "
+    "returns its metadata). Try several angles: keywords from themes "
+    "they liked, acclaimed films from eras or directors they enjoy "
+    "(search those titles), and keyword discovery for something new but "
+    "related. Read the plot snippets in the results before committing to "
+    "a pick. Never suggest a movie already in the library, and only "
     "suggest real movies you found via tmdb_search.\n"
     "When you have your picks, STOP searching and reply with ONLY this JSON:\n"
     '{{"suggestions": [{{"title": "<exact title from the search results>", '

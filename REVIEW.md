@@ -109,3 +109,34 @@ AGENTS.md clamp bullet corrected: poster is server-enforced, never client-clampe
 - `/api/cover/{image_id}` has the same `$`-regex trailing-newline loophole (finding 2).
 
 Both are two-line fixes in game-library if ever wanted.
+
+---
+
+## Post-review fix (found in real use, 2026-12-14)
+
+**Symptom:** AI suggestions ran 8 rounds of searches, nearly all returning
+"no matches", and the model often gave up or picked weakly.
+
+**Root cause:** TMDB's `/search/movie` endpoint matches **movie titles
+only** — not plots, moods, or "movies like X" (verified: descriptive
+queries → 0 results; `time travel` → 8). The agent's tool description and
+system prompt were inherited verbatim from game-library, where IGDB's
+`search` endpoint *does* match storylines/keywords — so the prompt actively
+taught the model to send descriptive phrases (the tool's own example query
+was "mind-bending sci-fi like Interstellar", which returns 0).
+
+**Fix (`llm.py` + `AGENTS.md`):**
+- Tool description + query-parameter example now state title-match
+  semantics and give title-like examples ("time travel", "space heist").
+- System prompt: never send descriptions; search keywords that appear in
+  titles or exact titles of known movies (searching a title confirms it
+  exists and yields metadata), then check plot snippets before picking.
+- `_tmdb_search_sync`: an empty result now returns a retry hint instead of
+  a bare `[]`, so the model self-corrects in-context instead of burning
+  rounds.
+
+**Verified live** (against the real library — Guardians of the Galaxy,
+Deadpool, Thor: Ragnarok, Jailer, Iron Man): 4 searches / **0 empty**
+(previously all empty), finished in **1 round** instead of 8, and produced
+4 fully-enriched suggestions (The Suicide Squad, Free Guy, Bullet Train,
+Shazam!) with directors and posters.

@@ -66,6 +66,12 @@ All commands run from the repo root.
 ## TMDB quirks
 
 - Auth is the v3 API key as an `api_key` query param — no OAuth (unlike IGDB).
+- **`/search/movie` matches TITLES only** — not plots, moods, or "movies
+  like X" (verified: descriptive queries → 0 results, `time travel` → 8).
+  game-library's IGDB `search` endpoint matches storylines too, which is why
+  the original agent prompt worked there. Keep `llm.py`'s tool description /
+  system prompt steering the model to short title-like queries, and keep the
+  empty-result retry hint in `_tmdb_search_sync`.
 - **Search results carry genre *ids*, not names, and no director.** Genre names
   for search results come from the static `GENRES` map in `tmdb.py` (source of
   truth: `GET /genre/movie/list` — refresh the map if a genre ever shows up
