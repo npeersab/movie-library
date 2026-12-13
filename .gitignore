@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+movies.db
+posters/
+.playwright-mcp/

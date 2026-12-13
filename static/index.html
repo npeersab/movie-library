@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movie Library</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎬</text></svg>">
+</head>
+<body>
+
+<header class="topbar">
+  <h1>🎬 Movie Library</h1>
+  <p id="counts" class="counts"></p>
+</header>
+
+<div class="toolbar">
+  <nav class="tabs" id="tabs" aria-label="Filter by status">
+    <button class="tab active" data-status="all" aria-pressed="true">All <span class="count"></span></button>
+    <button class="tab" data-status="liked" aria-pressed="false">Liked <span class="count"></span></button>
+    <button class="tab" data-status="disliked" aria-pressed="false">Disliked <span class="count"></span></button>
+    <button class="tab" data-status="unrated" aria-pressed="false">Unrated <span class="count"></span></button>
+  </nav>
+  <div class="toolbar-right">
+    <input id="search" type="search" aria-label="Search movies" placeholder="Search title, genre, director…" maxlength="200" autocomplete="off">
+    <select id="sort" title="Sort by">
+      <option value="newest">Recently added</option>
+      <option value="title_asc">Title A–Z</option>
+      <option value="title_desc">Title Z–A</option>
+      <option value="rating_desc">Rating (high → low)</option>
+      <option value="year_desc">Year (new → old)</option>
+      <option value="year_asc">Year (old → new)</option>
+    </select>
+    <button id="suggest-btn" class="ghost" title="Ask the AI for movie suggestions">✨ Suggest</button>
+    <button id="add-btn" class="primary">+ Add movie</button>
+  </div>
+</div>
+
+<main>
+  <div id="grid" class="grid"></div>
+  <div id="empty" class="empty hidden"></div>
+</main>
+
+<dialog id="modal" aria-labelledby="modal-title">
+  <form id="movie-form">
+    <h2 id="modal-title">Add movie</h2>
+
+    <div class="tmdb-box">
+      <label for="tmdb-q">Find on TMDB <small>(optional — auto-fills details)</small></label>
+      <div class="tmdb-row">
+        <input id="tmdb-q" type="text" placeholder="Search a movie title…" maxlength="200" autocomplete="off">
+        <button type="button" id="tmdb-btn">Search</button>
+      </div>
+      <p id="tmdb-hint" class="hint hidden"></p>
+      <ul id="tmdb-results" class="tmdb-results"></ul>
+      <p id="tmdb-linked" class="hint linked hidden"></p>
+    </div>
+
+    <label for="f-title">Title *</label>
+    <input id="f-title" required maxlength="300" autocomplete="off">
+
+    <div class="row">
+      <div>
+        <label for="f-status">Status</label>
+        <select id="f-status">
+          <option value="unrated">Unrated</option>
+          <option value="liked">Liked</option>
+          <option value="disliked">Disliked</option>
+        </select>
+      </div>
+      <div>
+        <label for="f-rating">Rating</label>
+        <select id="f-rating">
+          <option value="">—</option>
+          <option value="1">1</option>
+          <option value="2">2</option>
+          <option value="3">3</option>
+          <option value="4">4</option>
+          <option value="5">5</option>
+          <option value="6">6</option>
+          <option value="7">7</option>
+          <option value="8">8</option>
+          <option value="9">9</option>
+          <option value="10">10</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="f-year">Year</label>
+        <input id="f-year" type="number" min="1900" max="2100" placeholder="e.g. 1999">
+      </div>
+      <div>
+        <label for="f-watched">Date watched</label>
+        <input id="f-watched" type="date">
+      </div>
+    </div>
+
+    <div class="row">
+      <div>
+        <label for="f-genre">Genre</label>
+        <input id="f-genre" maxlength="200" placeholder="e.g. Sci-Fi" autocomplete="off">
+      </div>
+      <div>
+        <label for="f-director">Director</label>
+        <input id="f-director" maxlength="200" placeholder="e.g. Christopher Nolan" autocomplete="off">
+      </div>
+    </div>
+
+    <label for="f-notes">Notes</label>
+    <textarea id="f-notes" rows="3" maxlength="5000" placeholder="Anything you want to remember…"></textarea>
+
+    <div class="modal-actions">
+      <button type="button" id="cancel-btn" class="ghost">Cancel</button>
+      <button type="submit" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="suggest-modal" aria-labelledby="suggest-title">
+  <div class="suggest-panel">
+    <h2 id="suggest-title">✨ Movie suggestions</h2>
+    <div id="suggest-progress" class="suggest-progress hidden">
+      <div class="suggest-progress-head">
+        <span id="suggest-phase" class="suggest-phase"></span>
+        <button type="button" id="suggest-stop-btn" class="ghost">■ Stop</button>
+      </div>
+      <ol id="suggest-feed" class="suggest-feed" role="log"></ol>
+    </div>
+    <p id="suggest-status" class="hint hidden" aria-live="polite"></p>
+    <div id="suggest-list" class="suggest-list" role="list"></div>
+    <div class="modal-actions">
+      <button type="button" id="suggest-close-btn" class="ghost">Close</button>
+      <button type="button" id="suggest-regen-btn" class="primary hidden">↻ Regenerate</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
