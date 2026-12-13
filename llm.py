@@ -7,10 +7,10 @@ server on port 8182. Config via .env (read at import time, like tmdb.py):
   LLM_MODEL      (default qwen4-35b-a3b-ud-q4_k_xl)
   LLM_API_KEY    (optional; sent as Bearer when set)
 
-The agent loop gives the model a `tmdb_search` tool and lets it explore the
-real TMDB catalog before committing to suggestions, so every pick is a real
-movie. Verified quirks of the local model (a reasoning model behind an
-OpenAI-compatible API):
+The agent loop gives the model TMDB tools (title search, theme discovery,
+recommendations) and lets it explore the real catalog before committing to
+suggestions, so every pick is a real movie. Verified quirks of the local
+model (a reasoning model behind an OpenAI-compatible API):
   - small max_tokens get fully consumed by reasoning tokens → empty content,
     so per-call budgets are generous (_MAX_TOKENS)
   - tool_calls and multi-round conversations work; the final answer is plain
@@ -24,6 +24,7 @@ asyncio.CancelledError around it (it's a BaseException on purpose).
 """
 
 import asyncio
+import functools
 import json
 import os
 import re
@@ -78,7 +79,58 @@ TOOLS = [
                 "required": ["query"],
             },
         },
-    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tmdb_theme",
+            "description": (
+                "Discover movies by THEME when you don't have a title in "
+                "mind — this is how you search 'by description'. Give 1-3 "
+                "short theme keywords; each is matched to a TMDB keyword "
+                "and returns well-rated movies with that theme. E.g. 'a "
+                "robot who learns to love' -> themes ['robot']; 'a crew "
+                "pulling a casino heist' -> ['heist']."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "themes": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": (
+                            "1-3 short theme keywords/nouns ('time "
+                            "travel', 'revenge', 'space opera') — not "
+                            "sentences."
+                        ),
+                    },
+                },
+                "required": ["themes"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "tmdb_recommendations",
+            "description": (
+                "Movies similar to one specific movie (TMDB's "
+                "user-behaviour recommendations — reliable 'more like "
+                "X'). Give the exact title of a movie, ideally one from "
+                "the search results or the user's library."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Exact movie title, e.g. 'Interstellar'.",
+                    },
+                },
+                "required": ["title"],
+            },
+        },
+    },
 ]
 
 
@@ -177,6 +229,17 @@ def _extract_json(text):
     return None
 
 
+def _compact(m: dict) -> dict:
+    """One movie in the shape the model sees in tool results."""
+    return {
+        "title": m["title"],
+        "year": m["year"],
+        "genres": m["genre"],
+        "tmdb_rating": m["vote_average"],
+        "summary": (m["overview"] or "")[:280],
+    }
+
+
 def _tmdb_search_sync(query: str, candidates: dict) -> tuple[str, list[dict], str | None]:
     """Execute one tmdb_search tool call (runs in a worker thread). Records
     full candidates (incl. tmdb_id) for later enrichment; returns
@@ -199,20 +262,79 @@ def _tmdb_search_sync(query: str, candidates: dict) -> tuple[str, list[dict], st
                 "No matches. TMDB search matches movie TITLES, not plot "
                 "descriptions — retry with a shorter title-like query: "
                 "keywords that appear in titles (e.g. 'time travel'), a "
-                "title fragment, or the exact title of a movie you know."
+                "title fragment, or the exact title of a movie you know. "
+                "For subject-based discovery use tmdb_theme instead."
             ),
         }), [], None
     compact = []
     for m in movies:
         candidates.setdefault(norm_title(m["title"] or ""), m)
-        compact.append({
-            "title": m["title"],
-            "year": m["year"],
-            "genres": m["genre"],
-            "tmdb_rating": m["vote_average"],
-            "summary": (m["overview"] or "")[:280],
-        })
+        compact.append(_compact(m))
     return json.dumps(compact), compact, None
+
+
+def _tmdb_theme_sync(themes, candidates: dict) -> tuple[str, list[dict], str | None]:
+    """Execute one tmdb_theme tool call (worker thread): resolve each theme
+    to a TMDB keyword, then discover that theme's catalog."""
+    if isinstance(themes, str):
+        themes = [themes]
+    if not isinstance(themes, list):
+        themes = []
+    themes = [str(t).strip()[:60] for t in themes if str(t or "").strip()][:3]
+    if not themes:
+        return json.dumps({"error": "no themes given"}), [], "no themes given"
+    out = []
+    flat = []
+    for i, theme in enumerate(themes):
+        if i:
+            time.sleep(0.2)  # TMDB rate-limit courtesy (worker thread)
+        try:
+            kw = tmdb.find_keyword(theme)
+            movies = tmdb.discover_by_keyword(kw["id"], limit=8) if kw else []
+        except (tmdb.TmdbError, tmdb.NotConfigured) as exc:
+            out.append({"theme": theme, "error": str(exc)})
+            continue
+        if kw is None:
+            out.append({
+                "theme": theme,
+                "error": "no matching TMDB keyword — try a simpler theme "
+                         "noun (e.g. 'robot', 'heist', 'revenge')",
+            })
+            continue
+        for m in movies:
+            candidates.setdefault(norm_title(m["title"] or ""), m)
+        compact = [_compact(m) for m in movies]
+        flat.extend(compact)
+        out.append({"theme": theme, "keyword": kw["name"], "results": compact})
+    err = None
+    if not flat and out and all("error" in o for o in out):
+        err = out[0]["error"]  # every theme failed — surface it in the feed
+    return json.dumps(out), flat, err
+
+
+def _tmdb_recs_sync(title: str, candidates: dict) -> tuple[str, list[dict], str | None]:
+    """Execute one tmdb_recommendations tool call (worker thread): resolve
+    the title to a TMDB id (from what this run already searched, else a
+    fresh title search), then fetch behaviour-based recommendations."""
+    safe = str(title or "").replace('"', "").replace("\\", "").strip()[:300]
+    if not safe:
+        return json.dumps({"error": "empty title"}), [], "empty title"
+    try:
+        meta = candidates.get(norm_title(safe))
+        tmdb_id = meta.get("tmdb_id") if meta else None
+        if tmdb_id is None:
+            found = tmdb.search_movies(safe, limit=1)
+            tmdb_id = found[0].get("tmdb_id") if found else None
+        if tmdb_id is None:
+            return json.dumps({"error": f"no TMDB movie titled {safe!r}"}), [], None
+        time.sleep(0.2)  # TMDB rate-limit courtesy (worker thread)
+        movies = tmdb.recommendations(tmdb_id, limit=8)
+    except (tmdb.TmdbError, tmdb.NotConfigured) as exc:
+        return json.dumps({"error": str(exc)}), [], str(exc)
+    for m in movies:
+        candidates.setdefault(norm_title(m["title"] or ""), m)
+    compact = [_compact(m) for m in movies]
+    return json.dumps({"based_on": safe, "results": compact}), compact, None
 
 
 _SYSTEM_TEMPLATE = (
@@ -222,18 +344,23 @@ _SYSTEM_TEMPLATE = (
     "{library}\n\n"
     "Task: suggest {count} movies the user has NOT seen that fit their "
     "tastes.\n"
-    "Use the tmdb_search tool to explore the real catalog. tmdb_search "
-    "matches movie TITLES only — never send plot descriptions, moods, or "
-    "'movies like X' sentences; they return zero results. Query with "
-    "short title-like phrases: keywords that appear in titles ('time "
-    "travel', 'space heist', 'whodunit'), or exact titles of real movies "
-    "you believe fit (searching a title you know confirms it exists and "
-    "returns its metadata). Try several angles: keywords from themes "
-    "they liked, acclaimed films from eras or directors they enjoy "
-    "(search those titles), and keyword discovery for something new but "
-    "related. Read the plot snippets in the results before committing to "
-    "a pick. Never suggest a movie already in the library, and only "
-    "suggest real movies you found via tmdb_search.\n"
+    "You have three TMDB tools — use them to explore the real catalog:\n"
+    "- tmdb_search: matches movie TITLES only — never descriptions, "
+    "moods, or 'movies like X' sentences (zero results). Query with "
+    "short title-like phrases: title fragments, keywords that appear in "
+    "titles ('time travel', 'whodunit'), or exact titles of real movies "
+    "you believe fit (searching a known title confirms it exists).\n"
+    "- tmdb_theme: discovery by SUBJECT — the way to search a "
+    "description. Give 1-3 short theme nouns ('robot', 'heist', "
+    "'revenge') and get well-rated movies with that theme.\n"
+    "- tmdb_recommendations: movies similar to one specific movie — "
+    "ideal for 'more like' their favorites (pass an exact title).\n"
+    "Try several angles: themes from what they liked, acclaimed films "
+    "from eras or directors they enjoy, recommendations off a favorite, "
+    "and theme discovery for something new but related. Read the plot "
+    "snippets before committing to a pick. Never suggest a movie "
+    "already in the library, and only suggest real movies the tools "
+    "returned.\n"
     "When you have your picks, STOP searching and reply with ONLY this JSON:\n"
     '{{"suggestions": [{{"title": "<exact title from the search results>", '
     '"reason": "<1-2 sentences tying the pick to their library>"}}]}}'
@@ -352,29 +479,45 @@ async def stream_suggestions(library_text: str, count: int = 6):
         })
         for tc in calls:
             fn = tc.get("function") or {}
-            if fn.get("name") != "tmdb_search":
-                result = json.dumps({"error": "unknown tool"})
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except ValueError:
+                args = {}
+            if not isinstance(args, dict):
+                args = {}  # valid JSON but not an object (e.g. "null", "[]")
+            # All three tools reuse the search/search_result SSE events with
+            # a composed label, so the frontend feed needs no changes.
+            if fn.get("name") == "tmdb_search":
+                label = str(args.get("query", ""))
+                worker = functools.partial(_tmdb_search_sync, label, candidates)
+            elif fn.get("name") == "tmdb_theme":
+                themes = args.get("themes")
+                shown = themes if isinstance(themes, list) else [themes]
+                label = "theme: " + ", ".join(
+                    str(t) for t in shown if str(t or "").strip()
+                )[:150]
+                worker = functools.partial(_tmdb_theme_sync, themes, candidates)
+            elif fn.get("name") == "tmdb_recommendations":
+                label = "more like: " + str(args.get("title", ""))[:150]
+                worker = functools.partial(_tmdb_recs_sync, args.get("title"), candidates)
             else:
-                try:
-                    args = json.loads(fn.get("arguments") or "{}")
-                except ValueError:
-                    args = {}
-                if not isinstance(args, dict):
-                    args = {}  # valid JSON but not an object (e.g. "null", "[]")
-                query = str(args.get("query", ""))
-                yield {"event": "search", "round": rounds, "query": query}
-                result, compact, err = await asyncio.to_thread(
-                    _tmdb_search_sync, query, candidates
-                )
-                yield {
-                    "event": "search_result",
-                    "round": rounds,
-                    "query": query,
-                    "count": len(compact),
-                    "top": [m["title"] for m in compact[:3]],
-                    **({"error": err} if err else {}),
-                }
-                await asyncio.sleep(0.2)  # TMDB rate-limit courtesy
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc["id"],
+                    "content": json.dumps({"error": "unknown tool"}),
+                })
+                continue
+            yield {"event": "search", "round": rounds, "query": label}
+            result, compact, err = await asyncio.to_thread(worker)
+            yield {
+                "event": "search_result",
+                "round": rounds,
+                "query": label,
+                "count": len(compact),
+                "top": [m["title"] for m in compact[:3]],
+                **({"error": err} if err else {}),
+            }
+            await asyncio.sleep(0.2)  # TMDB rate-limit courtesy
             messages.append({
                 "role": "tool",
                 "tool_call_id": tc["id"],

@@ -72,6 +72,16 @@ All commands run from the repo root.
   the original agent prompt worked there. Keep `llm.py`'s tool description /
   system prompt steering the model to short title-like queries, and keep the
   empty-result retry hint in `_tmdb_search_sync`.
+- **Description-style search goes through keywords**: `tmdb.find_keyword`
+  (`/search/keyword` — the vocabulary is partly user-generated, so spam
+  entries with commas/50+ chars are filtered; exact match wins) +
+  `tmdb.discover_by_keyword` (`/discover/movie?with_keywords=<id>` with
+  vote filters — unfiltered, discover buries good films under one-offs).
+  `tmdb.recommendations` (`/movie/{id}/recommendations`) is the good
+  "similar to X"; `/similar` is keyword-overlap junk — don't use it. The
+  agent exposes these as `tmdb_theme` / `tmdb_recommendations` tools; both
+  reuse the `search`/`search_result` SSE events with composed labels
+  ("theme: …", "more like: …"), so the frontend needs no changes.
 - **Search results carry genre *ids*, not names, and no director.** Genre names
   for search results come from the static `GENRES` map in `tmdb.py` (source of
   truth: `GET /genre/movie/list` — refresh the map if a genre ever shows up

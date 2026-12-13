@@ -115,32 +115,49 @@ def _genre_names_from_ids(genre_ids) -> str | None:
     return joined or None
 
 
+def _movie_brief(movie) -> dict | None:
+    """Standard movie dict from a raw TMDB movie object — search, discover,
+    and recommendations results share this shape. None if unusable."""
+    if not isinstance(movie, dict):
+        return None
+    title = movie.get("title") or movie.get("original_title")
+    if not title:
+        return None  # a result we can't name is useless downstream
+    vote = movie.get("vote_average")
+    return {
+        "tmdb_id": movie.get("id"),
+        "title": title,
+        "year": _year(movie.get("release_date")),
+        "genre": _genre_names_from_ids(movie.get("genre_ids")),
+        "overview": movie.get("overview"),
+        "vote_average": round(vote, 1) if isinstance(vote, (int, float)) else None,
+        "poster": poster_filename(movie.get("poster_path")),
+    }
+
+
+def _briefs(data: dict, limit: int) -> list[dict]:
+    results = []
+    for movie in data.get("results", [])[:limit]:
+        brief = _movie_brief(movie)
+        if brief:
+            results.append(brief)
+    return results
+
+
 def search_movies(query: str, limit: int = 8) -> list[dict]:
-    """Search TMDB for movies matching `query` (title search endpoint)."""
+    """Search TMDB for movies matching `query` (title search endpoint).
+
+    NOTE: matches TITLES only — not plots or descriptions (verified; see
+    AGENTS.md). For theme-based search use find_keyword +
+    discover_by_keyword.
+    """
     data = _get("/search/movie", {
         "query": query,
         "include_adult": "false",
         "language": "en-US",
         "page": 1,
     })
-    results = []
-    for movie in data.get("results", [])[:limit]:
-        if not isinstance(movie, dict):
-            continue
-        title = movie.get("title") or movie.get("original_title")
-        if not title:
-            continue  # a result we can't name is useless downstream
-        vote = movie.get("vote_average")
-        results.append({
-            "tmdb_id": movie.get("id"),
-            "title": title,
-            "year": _year(movie.get("release_date")),
-            "genre": _genre_names_from_ids(movie.get("genre_ids")),
-            "overview": movie.get("overview"),
-            "vote_average": round(vote, 1) if isinstance(vote, (int, float)) else None,
-            "poster": poster_filename(movie.get("poster_path")),
-        })
-    return results
+    return _briefs(data, limit)
 
 
 def get_details(movie_id: int) -> dict | None:
@@ -180,6 +197,71 @@ def get_details(movie_id: int) -> dict | None:
         "overview": data.get("overview"),
         "poster": poster_filename(data.get("poster_path")),
     }
+
+
+def find_keyword(name: str) -> dict | None:
+    """Resolve a theme phrase to TMDB's best keyword: {"id", "name"} or None.
+
+    /search/keyword matches the keyword vocabulary by substring. The
+    vocabulary is partly user-generated and noisy (entries that are
+    comma-separated spam), so filter those out and prefer an exact match,
+    then the shortest remaining candidate.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return None
+    wanted = name.strip().lower()
+    data = _get("/search/keyword", {"query": wanted[:100]})
+    candidates = []
+    for kw in data.get("results", []):
+        if not isinstance(kw, dict):
+            continue
+        kw_name = kw.get("name")
+        if not isinstance(kw_name, str) or not kw_name.strip():
+            continue
+        if "," in kw_name or len(kw_name) > 50:
+            continue  # user-generated spam entries
+        candidates.append((kw.get("id"), kw_name.strip()))
+    exact = [c for c in candidates if c[1].lower() == wanted]
+    if exact:
+        return {"id": exact[0][0], "name": exact[0][1]}
+    containing = [c for c in candidates if wanted in c[1].lower()]
+    if containing:
+        best = min(containing, key=lambda c: len(c[1]))
+        return {"id": best[0], "name": best[1]}
+    return None
+
+
+def discover_by_keyword(keyword_id: int, limit: int = 8) -> list[dict]:
+    """Movies tagged with a TMDB keyword, most-voted first.
+
+    The closest TMDB gets to "search by description": the agent turns a
+    theme into a keyword, this returns the themed catalog. The vote
+    filters keep obscure entries out — unfiltered, discover buries the
+    good stuff under user-generated one-offs.
+    """
+    data = _get("/discover/movie", {
+        "with_keywords": str(int(keyword_id)),
+        "sort_by": "vote_count.desc",
+        "vote_count.gte": 300,
+        "vote_average.gte": 6.5,
+        "include_adult": "false",
+        "language": "en-US",
+        "page": 1,
+    })
+    return _briefs(data, limit)
+
+
+def recommendations(movie_id: int, limit: int = 8) -> list[dict]:
+    """Movies TMDB users also watched alongside this one.
+
+    "Similar to X" done right — /movie/{id}/similar is keyword-overlap
+    junk (verified), recommendations is behaviour-based and good.
+    """
+    data = _get(f"/movie/{int(movie_id)}/recommendations", {
+        "language": "en-US",
+        "page": 1,
+    })
+    return _briefs(data, limit)
 
 
 def poster_url(filename: str) -> str:
