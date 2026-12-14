@@ -435,13 +435,10 @@ function suggestFeedLine() {
 }
 
 function suggestSearchParts(ev) {
-  const r = document.createElement("span");
-  r.className = "round";
-  r.textContent = `r${ev.round}`;
   const q = document.createElement("span");
   q.className = "q";
   q.textContent = `"${ev.query || ""}"`;
-  return [r, q];
+  return [q];
 }
 
 function handleSuggestEvent(ev, pending) {

@@ -328,7 +328,6 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); backdrop-filter: blur(2px); }
   line-height: 1.4;
   min-width: 0;
 }
-.suggest-feed .round { flex-shrink: 0; font-weight: 600; color: var(--accent-2); }
 .suggest-feed .q,
 .suggest-feed .res {
   overflow: hidden;
